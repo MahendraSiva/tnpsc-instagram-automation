@@ -1,0 +1,60 @@
+name: Gemini API smoke test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/gemini-smoke.yml'
+permissions: {}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Request a short Gemini response
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          key = os.environ.get("GEMINI_API_KEY")
+          if not key:
+              raise SystemExit("GEMINI_API_KEY is missing.")
+          base = "https://generativelanguage.googleapis.com/v1beta/"
+          headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+
+          def call(path, body=None):
+              data = None if body is None else json.dumps(body).encode()
+              try:
+                  with urlopen(Request(base + path, data=data, headers=headers), timeout=30) as response:
+                      return json.load(response)
+              except HTTPError as error:
+                  raise SystemExit(f"Gemini API returned HTTP {error.code} for {path}.") from None
+
+          models = call("models?pageSize=100")["models"]
+          eligible = [
+              item["name"] for item in models
+              if item["name"].startswith("models/gemini-")
+              and "flash" in item["name"]
+              and "generateContent" in item.get("supportedGenerationMethods", [])
+              and not any(label in item["name"] for label in ("image", "audio", "tts", "live"))
+          ]
+          model = next((name for name in eligible if name == "models/gemini-3.8-flash"), None)
+          if model is None:
+              if not eligible:
+                  raise SystemExit("No Gemini Flash text model is available.")
+              model = eligible[0]
+          result = call(f"{model}:generateContent", {
+              "contents": [{"parts": [{"text": "Reply with the single word OK."}]}],
+          })
+          parts = [
+              part for candidate in result.get("candidates", [])
+              for part in candidate.get("content", {}).get("parts", [])
+          ]
+          if not any(part.get("text", "").strip() and not part.get("thought") for part in parts):
+              raise SystemExit("Gemini returned no generated text.")
+          print(f"Gemini returned generated text using {model}.")
+          PY
